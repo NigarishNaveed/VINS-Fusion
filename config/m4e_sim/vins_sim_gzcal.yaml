@@ -1,0 +1,84 @@
+%YAML:1.0
+# = vins_sim_imugt50fixnotd.yaml on the Gazebo IMU (/drone/imu_gzavg50) with the partner calibration (models/m4e/model.sdf).
+# VINS takes PER-SAMPLE values: acc_n, gyr_n = 10 x density at 50 Hz; acc_w, gyr_w = sqrt(50) x random walk. Same
+# physical assumptions as projects/openvins_bag/config/gzcal_zupt_lowpar.
+
+# VINS-Fusion on a vins_sim_record bag (imugt: a PERFECT 200 Hz IMU derived from Gazebo ground truth, a diagnostic -- needs vins_gtimu.bag). Everything here is the simulator's
+# exact geometry (models/m4e/model.sdf, config/perception_calib.yaml), so a
+# failure is the estimator's or the sensors', not a calibration guess.
+
+# common parameters
+imu: 1
+num_of_cam: 2
+
+# imugt50: imugtpinextdet with the SAME perfect IMU decimated to 50 Hz (the
+# aircraft's IMU rate): every 4th /drone/imu_gt sample, in imu_gt50.bag from
+# decimate_imu.py, played with run_vins.sh --with imu_gt50.bag. Nothing else changed.
+imu_topic: "/drone/imu_gzavg50"
+image0_topic: "/wrapper/psdk_ros2/perception_stereo_left_stream"
+image1_topic: "/wrapper/psdk_ros2/perception_stereo_right_stream"
+output_path: "/root/output/"
+
+cam0_calib: "cam_sim.yaml"
+cam1_calib: "cam_sim.yaml"
+image_width: 704
+image_height: 704
+
+# camera -> body (FLU base_link, where the IMU is). Optical frame z forward,
+# x right, y down; left camera at (0.30, +0.045, 0), right at (0.30, -0.045, 0):
+# a 90 mm baseline (ASSUMED in the simulator, as on the aircraft).
+# imugt50fix: imugt50 with the extrinsics FIXED at the simulator geometry below.
+estimate_extrinsic: 0
+
+body_T_cam0: !!opencv-matrix
+   rows: 4
+   cols: 4
+   dt: d
+   data: [ 0, 0, 1, 0.30,
+          -1, 0, 0, 0.045,
+           0, -1, 0, 0,
+           0, 0, 0, 1 ]
+
+body_T_cam1: !!opencv-matrix
+   rows: 4
+   cols: 4
+   dt: d
+   data: [ 0, 0, 1, 0.30,
+          -1, 0, 0, -0.045,
+           0, -1, 0, 0,
+           0, 0, 0, 1 ]
+
+# multiple thread support
+multiple_thread: 0
+
+# feature tracker parameters
+max_cnt: 150
+min_dist: 30
+freq: 10
+F_threshold: 1.0
+show_track: 0
+flow_back: 1
+
+# optimization parameters
+max_solver_time: 1.0
+max_num_iterations: 8
+keyframe_parallax: 10.0
+
+# imu parameters: the measured M4E noise densities (config/perception_calib.yaml,
+# gyro ~7.5e-5 rad/s/sqrt(Hz), accel up to 1.33e-3 m/s^2/sqrt(Hz)) inflated
+# ~20x, the usual margin for unmodelled vibration and discretisation.
+acc_n: 1.415e-2
+gyr_n: 8.388e-4
+acc_w: 1.196e-4
+gyr_w: 4.892e-7
+g_norm: 9.8          # worlds/powerline.sdf: <gravity>0 0 -9.8</gravity>
+
+# time offset between camera and imu
+# imugt50fixnotd: imugt50fix with the time offset NOT estimated (sim clock is shared)
+estimate_td: 0
+td: 0.0
+
+# loop closure
+load_previous_pose_graph: 0
+pose_graph_save_path: "/root/output/pose_graph/"
+save_image: 0
