@@ -1,3 +1,4 @@
+#include <algorithm>
 /*******************************************************
  * Copyright (C) 2019, Aerial Robotics Group, Hong Kong University of Science and Technology
  * 
@@ -9,6 +10,30 @@
 
 #include "estimator.h"
 #include "../utility/visualization.h"
+
+// ---- biasrope: keep the IMU bias continuous ACROSS windows (experiment, ~/VINS-Fusion-biasrope) ----
+// When the oldest frame is marginalised, its bias and time are remembered. Every later solve pulls the
+// bias of the (new) oldest window frame towards that value, with the 1-sigma drift the calibrated
+// random walk allows over the time in between: sigma = ACC_W * sqrt(dt_imu * gap) (VINS adds
+// ACC_W^2 dt^2 of bias variance per IMU sample; dt_imu = 1/50 s here). ACC_W/GYR_W are not changed.
+static bool bp_have = false;
+static double bp_t = 0;
+static Eigen::Vector3d bp_ba(0, 0, 0), bp_bg(0, 0, 0);
+struct BiasRope
+{
+    BiasRope(const Eigen::Vector3d &ba, const Eigen::Vector3d &bg, double wa, double wg) : ba_(ba), bg_(bg), wa_(wa), wg_(wg) {}
+    template <typename T> bool operator()(const T *sb, T *r) const
+    {
+        for (int k = 0; k < 3; k++)
+        {
+            r[k] = (sb[3 + k] - T(ba_[k])) * T(wa_);
+            r[3 + k] = (sb[6 + k] - T(bg_[k])) * T(wg_);
+        }
+        return true;
+    }
+    Eigen::Vector3d ba_, bg_;
+    double wa_, wg_;
+};
 
 Estimator::Estimator(): f_manager{Rs}
 {
@@ -28,6 +53,7 @@ Estimator::~Estimator()
 
 void Estimator::clearState()
 {
+    bp_have = false;  // biasrope
     mProcess.lock();
     while(!accBuf.empty())
         accBuf.pop();
@@ -541,6 +567,18 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
             f_manager.initFramePoseByPnP(frame_count, Ps, Rs, tic, ric);
         f_manager.triangulate(frame_count, Ps, Rs, tic, ric);
         optimization();
+        // ---- statedump: every window frame's bias right after the solve (writes /data/vins_window.txt) ----
+        {
+            static FILE *wd = fopen("/data/vins_window.txt", "w");
+            if (wd)
+            {
+                fprintf(wd, "%.6f %d", Headers[WINDOW_SIZE], marginalization_flag == MARGIN_OLD ? 1 : 0);
+                for (int i = 0; i <= WINDOW_SIZE; i++)
+                    fprintf(wd, " %.6f %.6f %.6f %.6f %.8f %.8f %.8f", Headers[i], Bas[i].x(), Bas[i].y(), Bas[i].z(), Bgs[i].x(), Bgs[i].y(), Bgs[i].z());
+                fprintf(wd, "\n");
+                fflush(wd);
+            }
+        }
         set<int> removeIndex;
         outliersRejection(removeIndex);
         f_manager.removeOutlier(removeIndex);
@@ -574,6 +612,29 @@ void Estimator::processImage(const map<int, vector<pair<int, Eigen::Matrix<doubl
         last_R0 = Rs[0];
         last_P0 = Ps[0];
         updateLatestStates();
+        // ---- statedump instrumentation (writes /data/vins_state.txt; estimator logic unchanged) ----
+        {
+            static FILE *sd = fopen("/data/vins_state.txt", "w");
+            if (sd)
+            {
+                int n_img = (int)image.size(), n_stereo = 0;
+                for (auto &f : image) if (f.second.size() == 2) n_stereo++;
+                vector<double> dep;
+                for (auto &it : f_manager.feature)
+                    if (it.feature_per_frame.size() >= 4 && it.estimated_depth > 0) dep.push_back(it.estimated_depth);
+                double dmed = -1, dfar = 0;
+                if (!dep.empty()) {
+                    std::sort(dep.begin(), dep.end()); dmed = dep[dep.size() / 2];
+                    for (double d : dep) if (d > 30.0) dfar += 1; dfar /= dep.size();
+                }
+                const int k = WINDOW_SIZE;
+                fprintf(sd, "%.6f %.4f %.4f %.4f %.4f %.4f %.4f %.6f %.6f %.6f %.7f %.7f %.7f %d %d %d %d %.2f %.3f\n",
+                        Headers[k], Ps[k].x(), Ps[k].y(), Ps[k].z(), Vs[k].x(), Vs[k].y(), Vs[k].z(),
+                        Bas[k].x(), Bas[k].y(), Bas[k].z(), Bgs[k].x(), Bgs[k].y(), Bgs[k].z(),
+                        n_img, n_stereo, (int)dep.size(), marginalization_flag == MARGIN_OLD ? 1 : 0, dmed, dfar);
+                fflush(sd);
+            }
+        }
     }  
 }
 
@@ -1109,6 +1170,14 @@ void Estimator::optimization()
     ROS_DEBUG("visual measurement count: %d", f_m_cnt);
     //printf("prepare for ceres: %f \n", t_prepare.toc());
 
+    if (USE_IMU && bp_have && solver_flag == NON_LINEAR)   // biasrope
+    {
+        double gap = std::max(Headers[0] - bp_t, 0.05);
+        double sa = ACC_W * sqrt(0.02 * gap), sg = GYR_W * sqrt(0.02 * gap);
+        problem.AddResidualBlock(new ceres::AutoDiffCostFunction<BiasRope, 6, SIZE_SPEEDBIAS>(
+                                     new BiasRope(bp_ba, bp_bg, 1.0 / sa, 1.0 / sg)),
+                                 NULL, para_SpeedBias[0]);
+    }
     ceres::Solver::Options options;
 
     options.linear_solver_type = ceres::DENSE_SCHUR;
@@ -1331,6 +1400,7 @@ void Estimator::slideWindow()
     if (marginalization_flag == MARGIN_OLD)
     {
         double t_0 = Headers[0];
+        if (USE_IMU && solver_flag == NON_LINEAR) { bp_have = true; bp_t = Headers[0]; bp_ba = Bas[0]; bp_bg = Bgs[0]; }  // biasrope
         back_R0 = Rs[0];
         back_P0 = Ps[0];
         if (frame_count == WINDOW_SIZE)
