@@ -954,7 +954,6 @@ void Estimator::double2vector()
 
 bool Estimator::failureDetection()
 {
-    return false;
     if (f_manager.last_track_num < 2)
     {
         ROS_INFO(" little feature %d", f_manager.last_track_num);
@@ -963,18 +962,18 @@ bool Estimator::failureDetection()
     if (Bas[WINDOW_SIZE].norm() > 2.5)
     {
         ROS_INFO(" big IMU acc bias estimation %f", Bas[WINDOW_SIZE].norm());
-        return true;
+        // return true;  // [diag patch: print only]
     }
     if (Bgs[WINDOW_SIZE].norm() > 1.0)
     {
         ROS_INFO(" big IMU gyr bias estimation %f", Bgs[WINDOW_SIZE].norm());
-        return true;
+        // return true;  // [diag patch: print only]
     }
     /*
     if (tic(0) > 1)
     {
         ROS_INFO(" big extri param estimation %d", tic(0) > 1);
-        return true;
+        // return true;  // [diag patch: print only]
     }
     */
     Vector3d tmp_P = Ps[WINDOW_SIZE];
